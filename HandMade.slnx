@@ -3,5 +3,5 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
-  <Project Path="HandMade/HandMade.vcxproj" />
+  <Project Path="HandMade/HandMade.vcxproj" Id="9da51f5b-de3c-4d52-8b45-269b1e7a7b9b" />
 </Solution>
