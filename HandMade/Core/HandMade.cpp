@@ -1,58 +1,94 @@
 #include<Windows.h>
+#include<stdint.h>
 
 #define internal static
 #define local_persist static 
 #define global_variable static 
 
+typedef uint8_t uint8;
+typedef uint16_t uint16;
+typedef uint32_t uint32;
+typedef uint64_t uint64;
+
+typedef int8_t  int8;
+typedef int16_t int16;
+typedef int32_t int32;
+typedef int64_t int64;
 
 // TOODO(Shaun): This is global for now.
 global_variable bool Running; //default initalized to zero
 global_variable BITMAPINFO BitmapInfo;
 global_variable void* BitmapMemory;
-global_variable HBITMAP BitmapHandle;
-global_variable HDC BitmapDeviceContext;
+global_variable int BitmapWidth;
+global_variable int BitmapHeight;
+global_variable int BytesPerPixel = 4;
+
+//  amazing Render
+internal void
+RenderWeirGradinet(int XOffset, int YOffset)
+{
+	int Width = BitmapWidth;
+	int Height = BitmapHeight;
+
+	int Pitch = Width * BytesPerPixel;
+	uint8* ROW = (uint8*)BitmapMemory;
+	for (int Y = 0; Y < BitmapHeight; ++Y)
+	{
+		uint32* Pixel = (uint32*)ROW;
+		for (int X = 0; X < BitmapWidth; ++X)
+		{
+			// Pixel in memory : BB GG RR XX
+			uint8 BLUE = (X + XOffset);
+			uint8 GREEN= (Y + YOffset);
+			
+			/*
+			Memory BB GG RR xx
+			Register xx RR  GG BB
+			Pixel  (32bits)
+			*/
+			
+			*Pixel++ = ((GREEN<<8)|BLUE);
+		}
+		ROW += Pitch;
+	}
+}
 
 // dib : Device indepenent bitmat
-internal void Win32ResizeDIBSection(int Width,int Height)
+internal void Win32ResizeDIBSection(int Width, int Height)
 {
+	if (BitmapMemory)
+	{
+		VirtualFree(BitmapMemory, 0, MEM_RELEASE);
+	}
 	// TOODO(Shaun): Bulletproof this.
 	// Mabybe don't free frist, free after, then free frist if than fails.
 
 	// TOODO(Shaun): Free our DIBSection
 
-	if (BitmapHandle)
-	{
-		DeleteObject(BitmapHandle);
-	}
-	if(!BitmapDeviceContext)
-	{
-		// TOODO(Shaun): Should we recreate these under certain special circumstances.
-		BitmapDeviceContext = CreateCompatibleDC(0);
-	}
+	BitmapWidth = Width;
+	BitmapHeight = Height;
 
-	BITMAPINFO BitmapInfo;
-	BitmapInfo.bmiHeader.biSize= sizeof(BitmapInfo.bmiHeader);
-	BitmapInfo.bmiHeader.biWidth = Width;
-	BitmapInfo.bmiHeader.biHeight = Height;
+	BitmapInfo.bmiHeader.biSize = sizeof(BitmapInfo.bmiHeader);
+	BitmapInfo.bmiHeader.biWidth = BitmapWidth;
+	BitmapInfo.bmiHeader.biHeight = -BitmapHeight;
 	BitmapInfo.bmiHeader.biPlanes = 1;
 	BitmapInfo.bmiHeader.biBitCount = 32; // rgb 8 8 8 dword aligned 
 	BitmapInfo.bmiHeader.biCompression = BI_RGB;
 
-	// TOODO(Shaun): maybe we can just allocate this ourselves?
+	int BytesPerPixel = 4;
+	int BitmapMemorySize = (Width*Height)* BytesPerPixel;
 
-	BitmapHandle = CreateDIBSection(
-		BitmapDeviceContext,&BitmapInfo,
-		DIB_RGB_COLORS,
-		&BitmapMemory,
-		NULL,NULL);
-	
+	BitmapMemory = VirtualAlloc(0,BitmapMemorySize,MEM_COMMIT,PAGE_READWRITE);
+
 }
-
-internal void Win32UpdateWindow(HDC DeviceContext, int X, int Y, int Width, int Height)
+internal void Win32UpdateWindow(HDC DeviceContext, RECT ClientRect,int X, int Y, int Width, int Height)
 {
+	int WindowWidth = ClientRect.right - ClientRect.left;
+	int WindowHeight = ClientRect.bottom - ClientRect.top;
+
 	StretchDIBits(DeviceContext,
-		X,Y,Width,Height, // window buffer
-		X,Y,Width,Height, // drawing buffer
+		0,0,BitmapWidth,BitmapHeight,
+		0,0,WindowWidth,WindowHeight,
 		BitmapMemory,&BitmapInfo,
 		DIB_RGB_COLORS,SRCCOPY);
 }
@@ -103,17 +139,10 @@ LRESULT Win32MainWindowCallBack(
 			int Height = Paint.rcPaint.bottom - Paint.rcPaint.top;
 			int Width = Paint.rcPaint.right - Paint.rcPaint.left;
 
-			Win32UpdateWindow(DeviceContext,X,Y,Width,Height);
-			local_persist DWORD Operation = WHITENESS;
-			PatBlt(DeviceContext,X,Y,Width,Height,Operation);
-			if (Operation == WHITENESS)
-			{
-				Operation = BLACKNESS;
-			}
-			else
-			{
-				Operation = WHITENESS;
-			}
+			RECT ClientRect;
+			GetClientRect(Window, &ClientRect);
+			
+			Win32UpdateWindow(DeviceContext, ClientRect,X,Y,Width,Height);
 			EndPaint(Window,&Paint);	
 		}break;
 
@@ -135,7 +164,7 @@ WinMain(HINSTANCE Instance,
 	WNDCLASS WindowClass = {};
 
 	// TOODO(Shaun): Check if HREDRAW|VREDRAW|OWNDC still matter;
-	WindowClass.style = CS_OWNDC|CS_HREDRAW|CS_VREDRAW;
+	WindowClass.style = CS_HREDRAW|CS_VREDRAW;
 	WindowClass.lpfnWndProc = Win32MainWindowCallBack;
 	WindowClass.hInstance = Instance;
 	// WindowClass.hIcon;
@@ -143,7 +172,7 @@ WinMain(HINSTANCE Instance,
 
 	if (RegisterClass(&WindowClass))
 	{
-		HWND WindowHandle = 
+		HWND Window = 
 			CreateWindowEx(
 				0,
 				WindowClass.lpszClassName,
@@ -157,22 +186,37 @@ WinMain(HINSTANCE Instance,
 				0,
 				Instance,
 				0);
-		if (WindowHandle)
+		if (Window)
 		{
 			Running = true;
+			int XOffset = 1210;
+			int YOffset = 111;
 			while(Running)
 			{
 				MSG Message;
-				BOOL bRes = GetMessage(&Message, 0, 0, 0);
-				if (bRes > 0)
+				while (PeekMessage(&Message, 0, 0, 0, PM_REMOVE))
 				{
+					if (Message.message == WM_QUIT)
+					{
+						Running = false;
+					}
 					TranslateMessage(&Message);
 					DispatchMessage(&Message);
 				}
-				else
-				{
-					break;
-				}
+				RenderWeirGradinet(XOffset, YOffset);
+				
+				HDC DeviceContext =GetDC(Window) ;
+
+				RECT ClientRect;
+				GetClientRect(Window, &ClientRect);
+
+				int WindowWidth = ClientRect.right - ClientRect.left;
+				int WindowHeight = ClientRect.bottom - ClientRect.top;
+				Win32UpdateWindow(DeviceContext,ClientRect, 0, 0, WindowWidth, WindowHeight);
+
+				ReleaseDC(Window,DeviceContext);
+				++XOffset;
+			
 			}	
 		}
 		else
