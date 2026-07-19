@@ -15,27 +15,48 @@ typedef int16_t int16;
 typedef int32_t int32;
 typedef int64_t int64;
 
+struct Win32_offscreen_buffer
+{
+	BITMAPINFO Info;
+	void* Memory;
+	int Width;
+	int Pitch;
+	int Height;
+	int BytesPerPixel;
+};
+
 // TOODO(Shaun): This is global for now.
-global_variable bool Running; //default initalized to zero
-global_variable BITMAPINFO BitmapInfo;
-global_variable void* BitmapMemory;
-global_variable int BitmapWidth;
-global_variable int BitmapHeight;
-global_variable int BytesPerPixel = 4;
+global_variable bool GlobalRunning; //default initalized to zero
+global_variable Win32_offscreen_buffer GlobalBackBuffer;
+
+
+struct Win32_Window_Dimension
+{
+	int Width;
+	int Height;
+};
+
+Win32_Window_Dimension
+Win32GetWindowDimension(HWND Window)
+{
+	Win32_Window_Dimension Result;
+	RECT ClientRect;
+	GetClientRect(Window, &ClientRect);
+	Result.Width = ClientRect.right - ClientRect.left;
+	Result.Height = ClientRect.bottom - ClientRect.top;
+	return Result;
+} 
 
 //  amazing Render
 internal void
-RenderWeirGradinet(int XOffset, int YOffset)
+RenderWeirGradinet(Win32_offscreen_buffer Buffer, int XOffset, int YOffset)
 {
-	int Width = BitmapWidth;
-	int Height = BitmapHeight;
-
-	int Pitch = Width * BytesPerPixel;
-	uint8* ROW = (uint8*)BitmapMemory;
-	for (int Y = 0; Y < BitmapHeight; ++Y)
+	// TOODO(Shaun)  Let's see what the optimizer does
+	uint8* ROW = (uint8*)Buffer.Memory;
+	for (int Y = 0; Y < Buffer.Height; ++Y)
 	{
 		uint32* Pixel = (uint32*)ROW;
-		for (int X = 0; X < BitmapWidth; ++X)
+		for (int X = 0; X < Buffer.Width; ++X)
 		{
 			// Pixel in memory : BB GG RR XX
 			uint8 BLUE = (X + XOffset);
@@ -49,47 +70,47 @@ RenderWeirGradinet(int XOffset, int YOffset)
 			
 			*Pixel++ = ((GREEN<<8)|BLUE);
 		}
-		ROW += Pitch;
+		ROW += Buffer.Pitch;
 	}
 }
 
 // dib : Device indepenent bitmat
-internal void Win32ResizeDIBSection(int Width, int Height)
+internal void 
+Win32ResizeDIBSection(Win32_offscreen_buffer* Buffer, int Width, int Height)
 {
-	if (BitmapMemory)
+	if (Buffer->Memory)
 	{
-		VirtualFree(BitmapMemory, 0, MEM_RELEASE);
+		VirtualFree(Buffer->Memory, 0, MEM_RELEASE);
 	}
 	// TOODO(Shaun): Bulletproof this.
 	// Mabybe don't free frist, free after, then free frist if than fails.
 
-	// TOODO(Shaun): Free our DIBSection
+	Buffer->Width = Width;
+	Buffer->Height = Height;
+	Buffer->BytesPerPixel = 4;
 
-	BitmapWidth = Width;
-	BitmapHeight = Height;
+	Buffer->Info.bmiHeader.biSize = sizeof(Buffer->Info.bmiHeader);
+	Buffer->Info.bmiHeader.biWidth = Buffer->Width;
+	Buffer->Info.bmiHeader.biHeight = - Buffer->Height;
+	Buffer->Info.bmiHeader.biPlanes = 1;
+	Buffer->Info.bmiHeader.biBitCount = 32; // rgb 8 8 8 dword aligned 
+	Buffer->Info.bmiHeader.biCompression = BI_RGB;
 
-	BitmapInfo.bmiHeader.biSize = sizeof(BitmapInfo.bmiHeader);
-	BitmapInfo.bmiHeader.biWidth = BitmapWidth;
-	BitmapInfo.bmiHeader.biHeight = -BitmapHeight;
-	BitmapInfo.bmiHeader.biPlanes = 1;
-	BitmapInfo.bmiHeader.biBitCount = 32; // rgb 8 8 8 dword aligned 
-	BitmapInfo.bmiHeader.biCompression = BI_RGB;
+	int BitmapMemorySize = (Width*Height)* Buffer->BytesPerPixel;
 
-	int BytesPerPixel = 4;
-	int BitmapMemorySize = (Width*Height)* BytesPerPixel;
+	Buffer->Memory = VirtualAlloc(0,BitmapMemorySize,MEM_COMMIT,PAGE_READWRITE);
 
-	BitmapMemory = VirtualAlloc(0,BitmapMemorySize,MEM_COMMIT,PAGE_READWRITE);
+	Buffer->Pitch = Width * Buffer->BytesPerPixel;
 
 }
-internal void Win32UpdateWindow(HDC DeviceContext, RECT ClientRect,int X, int Y, int Width, int Height)
+internal void 
+Win32DisplayBufferInWindow(HDC DeviceContext, int WindowWidth,int WindowHeight ,Win32_offscreen_buffer* Buffer,int X, int Y, int Width, int Height)
 {
-	int WindowWidth = ClientRect.right - ClientRect.left;
-	int WindowHeight = ClientRect.bottom - ClientRect.top;
 
 	StretchDIBits(DeviceContext,
-		0,0,BitmapWidth,BitmapHeight,
 		0,0,WindowWidth,WindowHeight,
-		BitmapMemory,&BitmapInfo,
+		0,0,Buffer->Width,Buffer->Height,
+		Buffer->Memory,&Buffer->Info,
 		DIB_RGB_COLORS,SRCCOPY);
 }
 
@@ -105,18 +126,12 @@ LRESULT Win32MainWindowCallBack(
 	{
 		case WM_SIZE:
 		{
-			RECT ClientRect;
-			GetClientRect(Window,&ClientRect);
-			int Width = ClientRect.right - ClientRect.left;
-			int Height = ClientRect.bottom - ClientRect.top;
-			Win32ResizeDIBSection(Width,Height);
-			OutputDebugStringA("WM_SIZE\n");
 		} break;
 		
 		case WM_CLOSE:
 		{
 			// TOODO(Shaun): Handle this with a message to the user? (like dou you really want to close)
-			Running = false;
+			GlobalRunning = false;
 		} break;
 		
 		case WM_ACTIVATEAPP:
@@ -127,7 +142,7 @@ LRESULT Win32MainWindowCallBack(
 		case WM_DESTROY:
 		{
 			// TOODO(Shaun): Handle this as an error - recreate window?
-			Running = false;
+			GlobalRunning = false;
 		} break;
 
 		case WM_PAINT:
@@ -139,10 +154,9 @@ LRESULT Win32MainWindowCallBack(
 			int Height = Paint.rcPaint.bottom - Paint.rcPaint.top;
 			int Width = Paint.rcPaint.right - Paint.rcPaint.left;
 
-			RECT ClientRect;
-			GetClientRect(Window, &ClientRect);
+			Win32_Window_Dimension Dimension = Win32GetWindowDimension(Window);
 			
-			Win32UpdateWindow(DeviceContext, ClientRect,X,Y,Width,Height);
+			Win32DisplayBufferInWindow(DeviceContext,Dimension.Width,Dimension.Height,&GlobalBackBuffer,X,Y,Width,Height);
 			EndPaint(Window,&Paint);	
 		}break;
 
@@ -161,7 +175,11 @@ WinMain(HINSTANCE Instance,
 	LPSTR     CommandLine,
 	int       ShowCmd)
 {
+
+	// uint8 olebigmemory[985 * 1024] ={};
 	WNDCLASS WindowClass = {};
+
+	Win32ResizeDIBSection(&GlobalBackBuffer, 1920,1080);
 
 	// TOODO(Shaun): Check if HREDRAW|VREDRAW|OWNDC still matter;
 	WindowClass.style = CS_HREDRAW|CS_VREDRAW;
@@ -188,35 +206,34 @@ WinMain(HINSTANCE Instance,
 				0);
 		if (Window)
 		{
-			Running = true;
-			int XOffset = 1210;
-			int YOffset = 111;
-			while(Running)
+			int XOffset = 0;
+			int YOffset = 0;
+			
+			GlobalRunning = true;
+
+			while(GlobalRunning)
 			{
 				MSG Message;
 				while (PeekMessage(&Message, 0, 0, 0, PM_REMOVE))
 				{
 					if (Message.message == WM_QUIT)
 					{
-						Running = false;
+						GlobalRunning = false;
 					}
 					TranslateMessage(&Message);
 					DispatchMessage(&Message);
 				}
-				RenderWeirGradinet(XOffset, YOffset);
+				RenderWeirGradinet(GlobalBackBuffer,XOffset, YOffset);
 				
 				HDC DeviceContext =GetDC(Window) ;
 
-				RECT ClientRect;
-				GetClientRect(Window, &ClientRect);
-
-				int WindowWidth = ClientRect.right - ClientRect.left;
-				int WindowHeight = ClientRect.bottom - ClientRect.top;
-				Win32UpdateWindow(DeviceContext,ClientRect, 0, 0, WindowWidth, WindowHeight);
+				Win32_Window_Dimension Dimension = Win32GetWindowDimension(Window);
+				
+				Win32DisplayBufferInWindow(DeviceContext,Dimension.Width,Dimension.Height, &GlobalBackBuffer,0, 0,Dimension.Width, Dimension.Height);
 
 				ReleaseDC(Window,DeviceContext);
 				++XOffset;
-			
+				YOffset +=2;
 			}	
 		}
 		else
